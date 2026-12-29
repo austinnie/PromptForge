@@ -89,6 +89,9 @@ def _check_token(candidate: str) -> bool:
 
 @app.middleware("http")
 async def _auth_middleware(request: Request, call_next):
+    # ★ 新增这一句：必须放行 OPTIONS 请求，否则 App 跨域会被拦截
+    if request.method == "OPTIONS":
+        return await call_next(request)
     path = request.url.path
     if path in _PUBLIC_PATHS:
         return await call_next(request)

@@ -9,8 +9,6 @@
     <!-- ================= PWA 配置区 ================= -->
     <meta name="theme-color" content="#111827">
     <link rel="manifest" href="/static/manifest.json">
-    <!-- 如果你没有准备图标，这行可以注释掉以免控制台 404 -->
-    <!-- <link rel="apple-touch-icon" href="/static/icon-192.png"> -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="PromptForge">
@@ -23,61 +21,164 @@
         body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
     </style>
 
-    <!-- 核心安全配置：全自动 Token 读取与拦截 -->
+    <!-- 核心网络路由配置与自动探测 -->
     <script>
     (function () {
-        // ---- 1. 从 URL 或 localStorage 读 token ----
-        function getToken() {
-            const params = new URLSearchParams(location.search);
-            const fromUrl = params.get('token');
-            if (fromUrl) {
-                localStorage.setItem('pf_token', fromUrl);
-                // 清掉 URL 上的 token（避免被日志/分享泄露）
-                params.delete('token');
-                const clean = location.pathname + (params.toString() ? '?' + params.toString() : '');
-                history.replaceState(null, '', clean);
-                return fromUrl;
-            }
-            return localStorage.getItem('pf_token') || '';
+        // 1. 环境判断
+        const isApp = window.location.hostname === 'localhost' || window.location.protocol === 'file:' || window.location.protocol === 'capacitor:';
+        window.PF_IS_APP = isApp;
+        
+        // 2. 获取之前保存的地址
+        let savedApi = localStorage.getItem('pf_api_base') || localStorage.getItem('api_base');
+        if (savedApi && savedApi.endsWith('/')) savedApi = savedApi.slice(0, -1);
+        
+        // 3. 如果是网页端，直接使用当前域名
+        if (!isApp) {
+            window.API_BASE = window.location.origin;
+        } else {
+            // 如果是 App 端，先用保存的，如果没有保存，给个暂时的默认值（等待扫描）
+            window.API_BASE = savedApi || 'http://192.168.1.13:8000'; 
         }
-        window.PF_TOKEN = getToken();
 
-        // ---- 2. 拦截全局 fetch，自动加 header ----
+        window.PF_TOKEN = localStorage.getItem('pf_token') || new URLSearchParams(location.search).get('token') || '';
+        if (window.PF_TOKEN) localStorage.setItem('pf_token', window.PF_TOKEN);
+
+        // =========================================================
+        // 全局 fetch 拦截器
+        // =========================================================
         const _fetch = window.fetch;
         window.fetch = function (url, opts) {
+            // 自动拼全 API 和 图片 地址
+            if (typeof url === 'string' && (url.startsWith('/api/') || url.startsWith('/output/'))) {
+                url = window.API_BASE + url;
+            }
+            
             opts = opts || {};
             opts.headers = Object.assign({}, opts.headers || {});
-            if (window.PF_TOKEN && !opts.headers['x-pf-token']) {
-                opts.headers['x-pf-token'] = window.PF_TOKEN;
+            
+            // 自动带 Token
+            const token = window.PF_TOKEN || localStorage.getItem('pf_token');
+            if (token && !opts.headers['x-pf-token']) {
+                opts.headers['x-pf-token'] = token;
             }
             return _fetch.call(this, url, opts);
         };
 
-        // ---- 3. 拦截 <img> 加载失败，自动重试带 token ----
+        // =========================================================
+        // 局域网自动扫描与配置弹窗
+        // =========================================================
+        window.openServerConfig = function() {
+            const modalHtml = `
+            <div id="server-config-modal" style="position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:99999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(2px);">
+                <div style="background:#1e293b;padding:24px;border-radius:12px;width:90%;max-width:400px;box-shadow:0 10px 25px rgba(0,0,0,0.5);">
+                    <h3 style="margin:0 0 16px;color:#fff;font-size:18px;">⚙️ 设置服务器地址</h3>
+                    <p style="color:#94a3b8;font-size:12px;margin-bottom:12px;line-height:1.5;">自动扫描失败？请手动输入电脑的 API 地址（注意带上 http:// 和 :8000）。</p>
+                    <input id="server-config-input" type="text" value="${window.API_BASE}" placeholder="例如: http://192.168.1.13:8000" 
+                        style="width:100%;padding:12px;background:#0f172a;border:1px solid #334155;border-radius:8px;color:#fff;font-family:monospace;margin-bottom:20px;box-sizing:border-box;">
+                    <div style="display:flex;gap:12px;justify-content:flex-end;">
+                        <button onclick="document.getElementById('server-config-modal').remove()" 
+                            style="padding:8px 16px;background:#334155;color:#cbd5e1;border:none;border-radius:6px;cursor:pointer;">取消</button>
+                        <button onclick="saveServerConfig()" 
+                            style="padding:8px 16px;background:#3b82f6;color:#fff;border:none;border-radius:6px;font-weight:bold;cursor:pointer;">保存并刷新</button>
+                    </div>
+                </div>
+            </div>`;
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+        };
+
+        window.saveServerConfig = function() {
+            let url = document.getElementById('server-config-input').value.trim();
+            if (!url) return;
+            if (!url.startsWith('http')) url = 'http://' + url;
+            if (url.endsWith('/')) url = url.slice(0, -1);
+            localStorage.setItem('pf_api_base', url);
+            location.reload();
+        };
+
+        // 启动时校验连接 (如果连不上，触发自动扫描)
+        window.checkServerAndScan = async function() {
+            if (!isApp) return;
+            
+            // 先测一下当前保存的地址是否还活着
+            try {
+                const res = await _fetch(window.API_BASE + '/api/health', { signal: AbortSignal.timeout(2000) });
+                if (res.ok) {
+                    document.getElementById('conn-status').textContent = "已连接";
+                    document.getElementById('conn-status').className = "text-xs px-2 py-1 bg-green-900 text-green-300 rounded border border-green-700";
+                    return;
+                }
+            } catch (e) {
+                // 连接失败，开始扫描
+            }
+
+            console.log("🔍 现有地址失效，开始自动扫描局域网...");
+            document.getElementById('conn-status').textContent = "扫描网络中...";
+            document.getElementById('conn-status').className = "text-xs px-2 py-1 bg-yellow-900 text-yellow-300 rounded border border-yellow-700";
+
+            // 扫描 192.168.x.1 到 192.168.x.254 (使用并发控制)
+            const baseIp = "192.168.1."; // 你也可以改成 192.168.0.
+            const port = ":8000";
+            let found = false;
+
+            for (let i = 1; i <= 254; i += 20) {
+                const promises = [];
+                for (let j = i; j < i + 20 && j <= 254; j++) {
+                    const ip = `http://${baseIp}${j}${port}/api/health`;
+                    promises.push(
+                        _fetch(ip, { signal: AbortSignal.timeout(1500) })
+                            .then(res => {
+                                if (res.ok) return `http://${baseIp}${j}${port}`;
+                                throw new Error('not me');
+                            }).catch(() => null)
+                    );
+                }
+                const results = await Promise.all(promises);
+                const hit = results.find(r => r !== null);
+                if (hit) {
+                    found = true;
+                    console.log("🎯 找到服务器:", hit);
+                    localStorage.setItem('pf_api_base', hit);
+                    window.API_BASE = hit;
+                    location.reload();
+                    break;
+                }
+            }
+
+            if (!found) {
+                console.log("❌ 扫描未发现服务器");
+                document.getElementById('conn-status').textContent = "未连接";
+                document.getElementById('conn-status').className = "text-xs px-2 py-1 bg-red-900 text-red-300 rounded border border-red-700";
+                window.openServerConfig(); // 扫描失败，弹出设置框
+            }
+        };
+
+        // 图片加载失败自动重试 Token
         document.addEventListener('error', function (e) {
             const el = e.target;
             if (!el || el.tagName !== 'IMG' || !el.src) return;
             if (el.dataset.pfRetried) return;
-            if (!window.PF_TOKEN) return;
+            const token = localStorage.getItem('pf_token');
+            if (!token) return;
             el.dataset.pfRetried = '1';
             try {
                 const u = new URL(el.src, location.href);
-                u.searchParams.set('token', window.PF_TOKEN);
+                u.searchParams.set('token', token);
                 el.src = u.toString();
             } catch (err) {}
         }, true);
     })();
     </script>
-    
-    <!-- Skills 面板样式 -->
     <link rel="stylesheet" href="/static/skills-panel.css">
 </head>
-<body class="bg-gray-900 text-white min-h-screen p-4 flex flex-col gap-4 font-sans max-w-5xl mx-auto">
+<body class="bg-gray-900 text-white min-h-screen p-4 flex flex-col gap-4 font-sans max-w-5xl mx-auto" onload="checkServerAndScan()">
 
     <!-- 顶部 -->
     <header class="flex justify-between items-center border-b border-gray-700 pb-2">
         <h1 class="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-500">🔥 PromptForge</h1>
-        <span class="text-xs px-2 py-1 bg-green-900 text-green-300 rounded border border-green-700" id="conn-status">已连接</span>
+        <div class="flex items-center gap-2">
+            <span class="text-xs px-2 py-1 bg-green-900 text-green-300 rounded border border-green-700" id="conn-status">已连接</span>
+            <span onclick="openServerConfig()" class="text-xs px-2 py-1 bg-gray-700 hover:bg-gray-600 cursor-pointer rounded text-gray-300" title="修改服务器地址">⚙️ 设置</span>
+        </div>
     </header>
 
     <!-- Tab 栏 -->
@@ -86,7 +187,7 @@
         <button onclick="switchMode('i2i')" id="tab-i2i" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">🖼️ 图生图</button>
         <button onclick="switchMode('chat')" id="tab-chat" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">💬 对话</button>
         <button onclick="switchMode('video')" id="tab-video" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">🎬 视频</button>
-        <button onclick="switchMode('skills')" id="tab-skills" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">🧰 技能面板</button>
+        <button onclick="switchMode('skills')" id="tab-skills" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">🧰 技能</button>
         <button onclick="switchMode('gallery')" id="tab-gallery" class="flex-1 py-2 px-2 rounded-md text-gray-400 text-sm hover:bg-gray-700">📁 图库</button>
     </div>
 
@@ -190,23 +291,28 @@
     </div>
 
     <script>
-        const API_BASE = window.location.origin;
+        const API_BASE = window.API_BASE;
         let currentMode = 't2i';
 
-        // ================= 安全的请求封装 =================
-        // 因为全局的 fetch 已经被劫持并自动注入了 x-pf-token，这里直接 fetch 即可
+        // 安全封装 (由于全局 fetch 已被劫持，这里直接 fetch 即可)
         async function fetchAuth(url, options = {}) {
             const response = await fetch(url, options);
             if (response.status === 401) {
                 document.getElementById('conn-status').textContent = "未授权";
                 document.getElementById('conn-status').className = "text-xs px-2 py-1 bg-red-900 text-red-300 rounded border border-red-700";
-                alert("安全验证失败：Token 错误或缺失，请使用 ?token=xxx 重新访问！");
+                alert("安全验证失败：Token 错误或缺失，请重新输入！");
+                localStorage.removeItem('pf_token');
+                location.reload();
                 throw new Error("Unauthorized");
+            }
+            if (!response.ok) {
+                const text = await response.text();
+                throw new Error(`HTTP ${response.status}: ${text.substring(0, 100)}`);
             }
             return response;
         }
 
-        // 注册 PWA Service Worker
+        // PWA 注册
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/static/sw.js')
@@ -232,7 +338,6 @@
                 }
             });
 
-            // 控制输入区和按钮
             const inputSec = document.getElementById('input-section');
             const promptInput = document.getElementById('prompt-input');
             const actionBtn = document.getElementById('action-btn');
@@ -257,7 +362,6 @@
                 actionBtn.className = "w-full bg-blue-600 hover:bg-blue-500 font-bold py-2 rounded-lg text-sm shadow-lg";
             }
 
-            // 隐藏所有结果区
             document.getElementById('text-result').classList.add('hidden');
             document.getElementById('image-container').classList.add('hidden');
             document.getElementById('video-container').classList.add('hidden');
@@ -265,17 +369,11 @@
             if (mode === 'gallery') loadGallery();
         }
 
-        // 动作分发
         async function sendAction() {
-            if (currentMode === 't2i') {
-                await generateImage();
-            } else if (currentMode === 'i2i') {
-                await generateImg2Img();
-            } else if (currentMode === 'chat') {
-                await sendChatLLM();
-            } else if (currentMode === 'video') {
-                await generateVideo();
-            }
+            if (currentMode === 't2i') await generateImage();
+            else if (currentMode === 'i2i') await generateImg2Img();
+            else if (currentMode === 'chat') await sendChatLLM();
+            else if (currentMode === 'video') await generateVideo();
         }
 
         // ====== 1. 文生图 ======
@@ -342,7 +440,6 @@
             formData.append('image', fileInput.files[0]);
 
             try {
-                // 注意：FormData 请求不用手动加 Content-Type，浏览器会自动加 boundary
                 const res = await fetchAuth(`${API_BASE}/api/image_to_image`, {
                     method: 'POST', body: formData
                 });
@@ -358,7 +455,7 @@
             }
         }
 
-        // ====== 3. 文本对话 (流式) ======
+        // ====== 3. 文本对话 ======
         async function sendChatLLM() {
             const text = document.getElementById('prompt-input').value.trim();
             if (!text) return alert("请输入对话内容");
@@ -420,7 +517,7 @@
             } catch (err) { alert("请求失败: " + err.message); }
         }
 
-        // ====== 5. 技能执行 (硬编码按钮) ======
+        // ====== 5. 技能执行 ======
         async function runSkill(skillName, kwargs) {
             const resultDiv = document.getElementById('text-result');
             resultDiv.classList.remove('hidden');
@@ -442,13 +539,11 @@
                     else displayTxt += JSON.stringify(resData, null, 2);
                     resultDiv.textContent = displayTxt;
                     
-                    // 如果生成了图片，自动尝试展示第一张
                     let imgPath = resData?.result?.image_path || resData?.image_path;
                     if (imgPath) {
                         const container = document.getElementById('image-container');
                         const imgEl = document.getElementById('result-image');
                         container.classList.remove('hidden');
-                        // 通过 /api/file 接口安全读取，或者根据实际返回路径拼接
                         imgEl.src = `${API_BASE}/api/file?path=${encodeURIComponent(imgPath)}`;
                         document.getElementById('image-caption').textContent = `来源: Skill ${skillName}`;
                     }
@@ -531,7 +626,57 @@
         window.onload = loadInitData;
     </script>
 
-    <!-- Skills 抽屉面板 (独立组件) -->
     <script src="/static/skills-panel.js"></script>
+    <!-- Token 输入引导（用于手机 App 端） -->
+    <script>
+    (function() {
+        const isNativeApp = window.Capacitor && window.Capacitor.isNative;
+        const isLocalFile = window.location.protocol === 'file:';
+        
+        // 如果是 App 环境，且本地没有存过 Token
+        if ((isNativeApp || isLocalFile) && !localStorage.getItem('pf_token')) {
+            window.addEventListener('DOMContentLoaded', () => {
+                // 创建全屏输入遮罩
+                const modalHtml = `
+                <div id="token-setup-modal" style="position:fixed;inset:0;background:#111827;z-index:999999;display:flex;align-items:center;justify-content:center;padding:20px;">
+                    <div style="background:#1f2937;padding:24px;border-radius:12px;width:100%;max-width:400px;box-shadow:0 10px 25px rgba(0,0,0,0.5);border:1px solid #374151;">
+                        <h3 style="margin:0 0 12px;color:#fff;font-size:18px;display:flex;align-items:center;gap:8px;">🔑 首次配置</h3>
+                        <p style="color:#9ca3af;font-size:13px;margin-bottom:16px;line-height:1.5;">
+                            为了保证服务器安全，请输入您的访问 Token。<br>
+                            <span style="color:#60a5fa;font-size:12px;">(请查看电脑端 .env 文件里的 PF_WEB_TOKEN 值)</span>
+                        </p>
+                        <input id="setup-token-input" type="text" placeholder="粘贴 Token 到此处..." 
+                            style="width:100%;padding:12px;background:#111827;border:1px solid #4b5563;border-radius:8px;color:#fff;font-family:monospace;margin-bottom:16px;box-sizing:border-box;outline:none;">
+                        <button id="setup-token-btn" 
+                            style="width:100%;padding:12px;background:#3b82f6;color:#fff;border:none;border-radius:8px;font-weight:bold;font-size:15px;cursor:pointer;">
+                            保存并进入
+                        </button>
+                    </div>
+                </div>`;
+                document.body.insertAdjacentHTML('beforeend', modalHtml);
+                
+                const input = document.getElementById('setup-token-input');
+                const btn = document.getElementById('setup-token-btn');
+                
+                setTimeout(() => input.focus(), 100);
+
+                btn.onclick = () => {
+                    const token = input.value.trim();
+                    if (token) {
+                        localStorage.setItem('pf_token', token);
+                        window.PF_TOKEN = token; // 更新全局变量
+                        location.reload();       // 刷新页面，让拦截器带上 Token 重新加载数据
+                    } else {
+                        input.style.borderColor = '#ef4444';
+                    }
+                };
+                
+                input.onkeydown = (e) => {
+                    if (e.key === 'Enter') btn.click();
+                };
+            });
+        }
+    })();
+    </script>
 </body>
 </html>
