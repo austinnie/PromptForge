@@ -99,3 +99,11 @@ __pycache__/
 
 skills.json
 verify_*.json
+
+# Node / Capacitor
+node_modules/
+
+# Android 署名・ローカル設定（絶対にコミットしない）
+*.jks
+*.keystore
+local.properties
