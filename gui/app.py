@@ -287,6 +287,12 @@ class ChatApp:
             text="🗑️ 清除对话",
             command=self._clear_chat
         ).pack(side=tk.LEFT, padx=2)
+
+        ttk.Button(
+            toolbar_row2,
+            text="📚 本地资源",
+            command=self._open_resource_panel
+        ).pack(side=tk.LEFT, padx=2)
         
         # --- 右侧：状态信息 ---
         ttk.Separator(toolbar_row2, orient=tk.VERTICAL).pack(side=tk.RIGHT, fill=tk.Y, padx=8)
@@ -480,6 +486,10 @@ class ChatApp:
         self._process_with_preset(last_input, preset)
     
     
+    def _open_resource_panel(self):
+        from gui.panels.resource_panel import ResourcePanel
+        ResourcePanel(self.root)
+
     def _update_toolbar_status(self, text, color="gray"):
         """更新工具栏右侧状态"""
         try:
@@ -2316,7 +2326,59 @@ class ChatApp:
     # ============================================================
     # 输入区域
     # ============================================================
+    # ---- 单框自动路由 ----
+    ROUTES = [
+        ("resource", "📚 资源搜索", r"更新索引|建索引|重新索引|扫描资源|索引统计|有多少资源|^(找|搜索|查找|搜一下|看看)"),
+        ("office", "📄 Office生成", r"(做成|生成|导出).*(ppt|幻灯片|excel|表格|清单|xlsx|word|docx)|ppt|幻灯片"),
+        ("video", "🎬 视频", r"视频|短片|动画"),
+        ("skill", "🧰 技能", r"音乐|歌曲|语音|朗读|小说|新闻|简报|github|技术文章|每日任务|每周任务"),
+        ("i2i", "🖼️ 图生图", r"改图|换背景|修图|把这张|这张图|参考图"),
+        ("t2i", "🎨 文生图", r"生成.*(图|画|照片|壁纸)|画一|画个|生图|图片|插画|海报"),
+    ]
+    def _detect_route(self, text):
+        import re
+        t = (text or "").strip()
+        if not t:
+            return ("chat", "💬 对话（输入后自动识别）")
+        # office 优先于 resource（找X做成PPT）
+        for key, label, pat in sorted(self.ROUTES, key=lambda r: 0 if r[0]=="office" else 1):
+            if re.search(pat, t, re.I):
+                if key == "i2i" and not getattr(self, "uploaded_image", None):
+                    continue
+                return (key, label)
+        if getattr(self, "uploaded_image", None):
+            return ("i2i", "🖼️ 图生图")
+        return ("chat", "💬 对话")
+
+    def _update_route_hint(self, _event=None):
+        try:
+            text = self.input_text.get("1.0", tk.END).strip()
+            _key, label = self._detect_route(text)
+            self.route_var.set(f"route → {label}")
+        except Exception:
+            pass
+
+    def _fill_chip(self, text):
+        self.input_text.delete("1.0", tk.END)
+        self.input_text.insert("1.0", text)
+        self._update_route_hint()
+        self.input_text.focus_set()
+
     def _build_input_area(self, parent):
+        chip_frame = ttk.Frame(parent)
+        chip_frame.pack(fill=tk.X, pady=(2, 0))
+        self.route_var = tk.StringVar(value="route → 💬 对话（输入后自动识别）")
+        ttk.Label(chip_frame, textvariable=self.route_var, foreground="blue").pack(side=tk.LEFT, padx=5)
+        for label, text in [
+            ("🎨 生图", "生成一张美丽的日落风景"),
+            ("📚 找资源", "找宮島的照片"),
+            ("📄 做PPT", "把宮島的照片做成PPT"),
+            ("🎬 视频", "生成视频：海边日落"),
+            ("🎵 音乐", "生成音乐：海边日落"),
+            ("🔄 索引", "更新索引"),
+        ]:
+            ttk.Button(chip_frame, text=label,
+                       command=lambda t=text: self._fill_chip(t)).pack(side=tk.LEFT, padx=2)
         input_frame = ttk.Frame(parent)
         input_frame.pack(fill=tk.X, pady=5)
         
@@ -2356,6 +2418,7 @@ class ChatApp:
         self.preset_btn.pack(side=tk.TOP, pady=2)        
         
         self.input_text.bind("<Control-Return>", lambda e: self._on_send())
+        self.input_text.bind("<KeyRelease>", self._update_route_hint)
     
     # ============================================================
     # 状态栏
@@ -2496,6 +2559,24 @@ class ChatApp:
             return
 
         self.input_text.delete("1.0", tk.END)
+        route_key, route_label = self._detect_route(user_input)
+        self.route_var.set(f"route → {route_label}")
+        self.status_var.set(f"{route_label} 执行中…（可取消）")
+        try:
+            self.progress_bar.config(mode="indeterminate"); self.progress_bar.start(12)
+        except Exception:
+            pass
+        self.cancel_flag = False
+
+        # 资源/office 走 task_hub，其余走原 orchestrator/预设
+        if route_key in ("resource", "office") and user_input:
+            self._append_message("user", user_input)
+            self._is_processing = True
+            self.send_btn.config(state=tk.DISABLED)
+            self.cancel_btn.config(state=tk.NORMAL)
+            threading.Thread(target=self._task_hub_thread,
+                             args=(user_input,), daemon=True).start()
+            return
 
         # 决定走哪条路
         use_preset = self._should_use_preset(user_input, preset)
@@ -2647,10 +2728,32 @@ class ChatApp:
             intent.llm_enhanced = True
             self._append_log("✅ LLM 增强完成")
     
+    def _task_hub_thread(self, text):
+        try:
+            from skills.task_hub import TaskHub
+            r = TaskHub().execute(action="chat", text=text)
+            if getattr(self, "cancel_flag", False):
+                self._append_message("system", "⏹️ 已取消（结果丢弃）")
+            elif r.get("status") == "success":
+                import json
+                out = (r.get("result") or {}).get("output", r.get("result"))
+                self._append_message("assistant", "✅ 完成\n" + json.dumps(out, ensure_ascii=False, indent=2, default=str)[:4000])
+            else:
+                self._append_message("assistant", f"❌ {r.get('error', r)}")
+        except Exception as e:
+            self._append_message("assistant", f"❌ 处理失败: {e}")
+        finally:
+            self._is_processing = False
+            self.root.after(0, self._reset_ui)
+
     def _reset_ui(self):
         self.send_btn.config(state=tk.NORMAL)
         self.cancel_btn.config(state=tk.DISABLED)
-        self.progress_bar.config(value=0)
+        try:
+            self.progress_bar.stop(); self.progress_bar.config(mode="determinate", value=0)
+        except Exception:
+            pass
+        self.status_var.set("就绪")
     
     def _cancel_generation(self):
         try:
