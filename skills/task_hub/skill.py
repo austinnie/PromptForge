@@ -56,12 +56,13 @@ class TaskHub:
     def _skill(self, name: str):
         if name in self._cache:
             return self._cache[name]
-        if name == "resource_index":
-            from skills.resource_index import ResourceIndex
-            inst = ResourceIndex(self.config.get(name))
-        elif name == "office_builder":
-            from skills.office_builder import OfficeBuilder
-            inst = OfficeBuilder(self.config.get(name))
+        local = {"resource_index": "ResourceIndex",
+                 "office_builder": "OfficeBuilder"}
+        if name in local:
+            import importlib
+            cls = getattr(importlib.import_module(f"skills.{name}"),
+                          local[name])
+            inst = cls(self.config.get(name))
         else:
             from skills.registry import get_meta, import_skill_class
             meta = get_meta(name)
@@ -127,18 +128,17 @@ class TaskHub:
             r"(?:找|搜索|查找|搜一下|看看)(?:一下)?(.+?)(?:做成|生成|导出|$)",
             t)
         office_action = None
-        for pat, act in OFFICE_WORDS:
-            if re.search(pat, t, re.I) and re.search(r"做成|生成|导出", t):
-                office_action = act
-                break
+        if re.search(r"做成|生成|导出", t):
+            office_action = next(
+                (act for pat, act in OFFICE_WORDS
+                 if re.search(pat, t, re.I)), None)
         if m and (office_action or re.match(r"找|搜索|查找|搜", t)):
             query = m.group(1).strip(" 的了")
-            kind = None
-            for word, k in KIND_WORDS.items():
-                if query.endswith(word):
-                    kind = k
-                    query = query[: -len(word)].strip(" 的")
-                    break
+            kind = next((k for w, k in KIND_WORDS.items()
+                         if query.endswith(w)), None)
+            if kind:
+                word = next(w for w in KIND_WORDS if query.endswith(w))
+                query = query[: -len(word)].strip(" 的")
             steps = [{"skill": "resource_index", "action": "search",
                       "kwargs": {"query": query, "kind": kind, "limit": 30},
                       "save_as": "found"}]
@@ -172,10 +172,9 @@ class TaskHub:
             name, _kw = hit
             meta = get_meta(name)
             intent = {"prompt": t, "original_text": t}
-            if meta is not None and meta.kwargs_builder:
-                kwargs = meta.kwargs_builder(intent)
-            else:
-                kwargs = {"prompt": t}
+            kwargs = meta.kwargs_builder(intent) \
+                if meta is not None and meta.kwargs_builder \
+                else {"prompt": t}
             kwargs.update(meta.config_overrides if meta else {})
             return self._call(name, kwargs)
 
@@ -186,22 +185,17 @@ class TaskHub:
 
     # -- 入口 ---------------------------------------------------------------
     def execute(self, action: str = "chat", **kwargs) -> Dict[str, Any]:
-        try:
-            if action == "run":
-                return self._run_steps(kwargs.get("steps") or [])
-            if action == "chat":
-                return self._chat(kwargs.get("text", ""))
+        actions = {
+            "run": lambda: self._run_steps(kwargs.get("steps") or []),
+            "chat": lambda: self._chat(kwargs.get("text", "")),
+        }
+        if action not in actions:
             return {"status": "error",
                     "error": f"未知 action: {action}（chat/run）"}
+        try:
+            return actions[action]()
         except Exception as e:
             logger.exception("task_hub 执行失败")
             return {"status": "error", "error": str(e)}
 
 
-if __name__ == "__main__":
-    import json
-    import sys
-    hub = TaskHub()
-    text = " ".join(sys.argv[1:]) or "索引统计"
-    print(json.dumps(hub.execute(action="chat", text=text),
-                     ensure_ascii=False, indent=2, default=str))

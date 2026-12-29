@@ -39,6 +39,14 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _require(module: str, package: str):
+    """导入可选依赖，缺失时给出统一安装提示（不静默降级）。"""
+    try:
+        return __import__(module)
+    except ImportError:
+        raise RuntimeError(f"缺 {package}，请先执行: {INSTALL_HINT}")
+
+
 def _safe_name(title: str) -> str:
     name = re.sub(r'[\\/:*?"<>|]', "_", title).strip() or "output"
     return name[:60]
@@ -57,22 +65,18 @@ class OfficeBuilder:
 
     def _out_path(self, title: str, ext: str,
                   output: Optional[str] = None) -> Path:
-        if output:
-            p = Path(output)
-        else:
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            p = self.output_dir / f"{_safe_name(title)}_{stamp}{ext}"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        p = Path(output) if output else \
+            self.output_dir / f"{_safe_name(title)}_{stamp}{ext}"
         p.parent.mkdir(parents=True, exist_ok=True)
         return p
 
     # -- PPT ----------------------------------------------------------------
     def _pptx(self, title: str, slides: List[Dict[str, Any]],
               subtitle: str = "", output: Optional[str] = None) -> Dict:
-        try:
-            from pptx import Presentation
-            from pptx.util import Inches, Pt
-        except ImportError:
-            raise RuntimeError(f"缺 python-pptx，请先执行: {INSTALL_HINT}")
+        _require("pptx", "python-pptx")
+        from pptx import Presentation
+        from pptx.util import Inches, Pt
         prs = Presentation()
         prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
         cover = prs.slides.add_slide(prs.slide_layouts[0])
@@ -110,11 +114,9 @@ class OfficeBuilder:
     # -- Word ---------------------------------------------------------------
     def _docx(self, title: str, sections: List[Dict[str, Any]],
               output: Optional[str] = None) -> Dict:
-        try:
-            from docx import Document
-            from docx.shared import Inches
-        except ImportError:
-            raise RuntimeError(f"缺 python-docx，请先执行: {INSTALL_HINT}")
+        _require("docx", "python-docx")
+        from docx import Document
+        from docx.shared import Inches
         doc = Document()
         doc.add_heading(title, level=0)
         for sec in sections:
@@ -142,12 +144,10 @@ class OfficeBuilder:
     # -- Excel --------------------------------------------------------------
     def _xlsx(self, title: str, sheets: List[Dict[str, Any]],
               output: Optional[str] = None) -> Dict:
-        try:
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill
-            from openpyxl.utils import get_column_letter
-        except ImportError:
-            raise RuntimeError(f"缺 openpyxl，请先执行: {INSTALL_HINT}")
+        _require("openpyxl", "openpyxl")
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
         wb = Workbook()
         wb.remove(wb.active)
         header_fill = PatternFill("solid", fgColor="D9E2F3")
@@ -155,7 +155,7 @@ class OfficeBuilder:
             ws = wb.create_sheet(str(spec.get("name", "Sheet"))[:31])
             rows = spec.get("rows") or []
             for row in rows:
-                ws.append([v for v in row])
+                ws.append(list(row))
             if rows:
                 for cell in ws[1]:
                     cell.font = Font(bold=True)
@@ -176,56 +176,51 @@ class OfficeBuilder:
     # -- 从检索结果直接加工 ---------------------------------------------------
     def _xlsx_from_items(self, title: str, items: List[Dict],
                          output: Optional[str] = None) -> Dict:
+        def fmt_mtime(it: Dict) -> str:
+            if not it.get("mtime"):
+                return ""
+            return datetime.fromtimestamp(it["mtime"]).strftime(
+                "%Y-%m-%d %H:%M")
         rows = [["名称", "类型", "大小(KB)", "修改时间", "标题/摘要", "路径"]]
-        for it in items:
-            mtime = ""
-            if it.get("mtime"):
-                mtime = datetime.fromtimestamp(it["mtime"]).strftime(
-                    "%Y-%m-%d %H:%M")
-            rows.append([it.get("name", ""), it.get("kind", ""),
-                         round((it.get("size") or 0) / 1024, 1), mtime,
-                         it.get("title") or it.get("snippet", ""),
-                         it.get("path", "")])
+        rows += [[it.get("name", ""), it.get("kind", ""),
+                  round((it.get("size") or 0) / 1024, 1), fmt_mtime(it),
+                  it.get("title") or it.get("snippet", ""),
+                  it.get("path", "")] for it in items]
         return self._xlsx(title, [{"name": "清单", "rows": rows}], output)
 
     def _pptx_from_items(self, title: str, items: List[Dict],
                          output: Optional[str] = None) -> Dict:
-        slides = []
-        for it in items:
-            if it.get("kind") == "image":
-                slides.append({"title": it.get("name", ""),
-                               "image": it.get("path")})
-            else:
-                slides.append({
-                    "title": it.get("title") or it.get("name", ""),
-                    "bullets": [it.get("snippet") or it.get("path", "")]})
+        slides = [
+            {"title": it.get("name", ""), "image": it.get("path")}
+            if it.get("kind") == "image" else
+            {"title": it.get("title") or it.get("name", ""),
+             "bullets": [it.get("snippet") or it.get("path", "")]}
+            for it in items]
         return self._pptx(title, slides, output=output)
 
     # -- 入口 ---------------------------------------------------------------
     def execute(self, action: str = "pptx", **kwargs) -> Dict[str, Any]:
+        title = kwargs.get("title", "未命名")
+        output = kwargs.get("output")
+        actions = {
+            "pptx": lambda: self._pptx(
+                title, kwargs.get("slides") or [],
+                kwargs.get("subtitle", ""), output),
+            "docx": lambda: self._docx(
+                title, kwargs.get("sections") or [], output),
+            "xlsx": lambda: self._xlsx(
+                title, kwargs.get("sheets") or [], output),
+            "xlsx_from_items": lambda: self._xlsx_from_items(
+                title, kwargs.get("items") or [], output),
+            "pptx_from_items": lambda: self._pptx_from_items(
+                title, kwargs.get("items") or [], output),
+        }
+        if action not in actions:
+            return {"status": "error",
+                    "error": f"未知 action: {action}（pptx/docx/xlsx/"
+                             "xlsx_from_items/pptx_from_items）"}
         try:
-            title = kwargs.get("title", "未命名")
-            output = kwargs.get("output")
-            if action == "pptx":
-                result = self._pptx(title, kwargs.get("slides") or [],
-                                    kwargs.get("subtitle", ""), output)
-            elif action == "docx":
-                result = self._docx(title, kwargs.get("sections") or [],
-                                    output)
-            elif action == "xlsx":
-                result = self._xlsx(title, kwargs.get("sheets") or [],
-                                    output)
-            elif action == "xlsx_from_items":
-                result = self._xlsx_from_items(
-                    title, kwargs.get("items") or [], output)
-            elif action == "pptx_from_items":
-                result = self._pptx_from_items(
-                    title, kwargs.get("items") or [], output)
-            else:
-                return {"status": "error",
-                        "error": f"未知 action: {action}（pptx/docx/xlsx/"
-                                 "xlsx_from_items/pptx_from_items）"}
-            return {"status": "success", "result": result}
+            return {"status": "success", "result": actions[action]()}
         except Exception as e:
             logger.exception("office_builder 执行失败")
             return {"status": "error", "error": str(e)}
