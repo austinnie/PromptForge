@@ -181,8 +181,15 @@ class ResourceIndex:
     # -- DB -----------------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path))
+        # GUI/Web/定时任务可能并发访问：WAL 允许读写并行，busy_timeout 等锁而非直接报 locked
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        for pragma in ("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=30000",
+                       "PRAGMA synchronous=NORMAL"):
+            try:
+                conn.execute(pragma)
+            except sqlite3.Error:
+                pass
         conn.execute("""
             CREATE TABLE IF NOT EXISTS files (
                 path TEXT PRIMARY KEY,
@@ -205,8 +212,19 @@ class ResourceIndex:
                     self._fts_available = True
                 except sqlite3.Error:
                     self._fts_trigram = False
-        conn.commit()
+        self._commit(conn)
         return conn
+
+    @staticmethod
+    def _commit(conn: sqlite3.Connection) -> None:
+        for attempt in range(6):
+            try:
+                conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e).lower() or attempt == 5:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
 
     def _delete(self, conn: sqlite3.Connection, path: str) -> None:
         conn.execute("DELETE FROM files WHERE path=?", (path,))
@@ -215,7 +233,7 @@ class ResourceIndex:
 
     # -- index --------------------------------------------------------------
     def _index(self, roots: Optional[List[str]] = None,
-               full: bool = False) -> Dict[str, Any]:
+               full: bool = False, progress=None) -> Dict[str, Any]:
         scan_roots = [Path(r) for r in roots] if roots else self.roots
         conn = self._connect()
         known = {} if full else {
@@ -268,8 +286,11 @@ class ResourceIndex:
                         updated += 1
                     else:
                         added += 1
+                    if progress and (added + updated) % 200 == 0:
+                        progress(min(95, 5 + len(seen) % 90),
+                                 f"新增 {added} 更新 {updated} 已扫描 {len(seen)}")
                     if (added + updated) % 1000 == 0:
-                        conn.commit()
+                        self._commit(conn)
                         logger.info(f"索引进度: 新增 {added} 更新 {updated} "
                                     f"已扫描 {len(seen)}")
         # 清理已删除文件（仅限本次扫描根目录内）
@@ -281,7 +302,7 @@ class ResourceIndex:
                     and row["path"] not in seen:
                 self._delete(conn, row["path"])
                 removed += 1
-        conn.commit()
+        self._commit(conn)
         total = conn.execute("SELECT COUNT(*) c FROM files").fetchone()["c"]
         conn.close()
         return {"added": added, "updated": updated, "removed": removed,
@@ -291,7 +312,8 @@ class ResourceIndex:
 
     # -- search -------------------------------------------------------------
     def _search(self, query: str, kind: Optional[str] = None,
-                limit: int = 20) -> Dict[str, Any]:
+                limit: int = 20, ext=None, min_size=None, max_size=None,
+                after=None, before=None) -> Dict[str, Any]:
         conn = self._connect()
         terms = [t for t in re.split(r"\s+", query.strip()) if t]
         rows: List[sqlite3.Row] = []
@@ -307,7 +329,7 @@ class ResourceIndex:
                         "ON f.path = files_fts.path "
                         "WHERE files_fts MATCH ? "
                         "ORDER BY bm25(files_fts) LIMIT ?",
-                        (match, limit * 3)).fetchall()
+                        (match, limit * 10)).fetchall()
                 except sqlite3.Error:
                     rows = []
             if not rows:
@@ -318,14 +340,24 @@ class ResourceIndex:
                 rows = conn.execute(
                     f"SELECT * FROM files WHERE {cond} "
                     "ORDER BY mtime DESC LIMIT ?",
-                    (*params, limit * 3)).fetchall()
+                    (*params, limit * 10)).fetchall()
         else:
             rows = conn.execute(
                 "SELECT * FROM files ORDER BY mtime DESC LIMIT ?",
-                (limit * 3,)).fetchall()
+                (limit * 10,)).fetchall()
         items = []
         for r in rows:
             if kind and r["kind"] != kind:
+                continue
+            if ext and r["ext"] != (ext if ext.startswith('.') else '.'+ext):
+                continue
+            if min_size is not None and r["size"] < int(min_size):
+                continue
+            if max_size is not None and r["size"] > int(max_size):
+                continue
+            if after is not None and r["mtime"] < float(after):
+                continue
+            if before is not None and r["mtime"] > float(before):
                 continue
             snippet = _snippet_of(r["text"] or "", terms)
             items.append({
@@ -349,20 +381,39 @@ class ResourceIndex:
                 "roots": [str(r) for r in self.roots],
                 "db_path": str(self.db_path)}
 
+    def _duplicates(self, limit: int = 50) -> Dict[str, Any]:
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT name, size, COUNT(*) c, GROUP_CONCAT(path, '\n') paths "
+            "FROM files WHERE size>0 GROUP BY name, size HAVING c>1 "
+            "ORDER BY size*c DESC LIMIT ?", (limit,)).fetchall()
+        conn.close()
+        groups = [{"name": r["name"], "size": r["size"], "count": r["c"],
+                   "wasted": r["size"] * (r["c"] - 1),
+                   "paths": r["paths"].split("\n")} for r in rows]
+        return {"count": len(groups),
+                "wasted_bytes": sum(g["wasted"] for g in groups),
+                "groups": groups}
+
     # -- 入口 ---------------------------------------------------------------
     def execute(self, action: str = "search", **kwargs) -> Dict[str, Any]:
         limit = int(kwargs.get("limit", 20))
         actions = {
             "index": lambda: self._index(
-                kwargs.get("roots"), bool(kwargs.get("full", False))),
+                kwargs.get("roots"), bool(kwargs.get("full", False)),
+                kwargs.get("_progress")),
             "search": lambda: self._search(
-                kwargs.get("query", ""), kwargs.get("kind"), limit),
+                kwargs.get("query", ""), kwargs.get("kind"), limit,
+                kwargs.get("ext"), kwargs.get("min_size"),
+                kwargs.get("max_size"), kwargs.get("after"),
+                kwargs.get("before")),
             "recent": lambda: self._search("", kwargs.get("kind"), limit),
+            "duplicates": lambda: self._duplicates(limit),
             "stats": self._stats,
         }
         if action not in actions:
             return {"status": "error",
-                    "error": f"未知 action: {action}（index/search/stats/recent）"}
+                    "error": f"未知 action: {action}（index/search/stats/recent/duplicates）"}
         try:
             return {"status": "success", "result": actions[action]()}
         except Exception as e:
