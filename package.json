@@ -1,0 +1,20 @@
+{
+  "name": "promptforge",
+  "version": "1.0.0",
+  "description": "PromptForge 是一个基于 Stable Diffusion 与多家 AI API 的智能对话式创作工具，也是一套覆盖「生成 → 加工 → 排版 → 分发」的全链路 AI 内容创作引擎。用户通过自然语言描述即可生成高质量图片、视频，甚至完成从小说脚本到成片的全自动多媒体创作，支持本地模型与云端 API 双模式。",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/cli": "^8.6.0",
+    "@capacitor/core": "^8.6.0"
+  }
+}
