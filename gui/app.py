@@ -68,7 +68,8 @@ class ChatApp:
         self.publish_wechat_var = tk.BooleanVar(value=True)
         self.count_var = tk.IntVar(value=6) 
         self.root.title("💬 智能生图")
-        self.root.geometry("850x650")
+        self.root.geometry("1150x820")
+        self.root.minsize(900, 650)
         
         self.settings = settings
         self.intent_analyzer = IntentAnalyzer()
@@ -2379,16 +2380,25 @@ class ChatApp:
         ]:
             ttk.Button(chip_frame, text=label,
                        command=lambda t=text: self._fill_chip(t)).pack(side=tk.LEFT, padx=2)
+        # 拖拽条：上下拖动调整输入框高度
+        self._input_manual_height = None
+        drag = tk.Frame(parent, height=6, cursor="sb_v_double_arrow", bg="#cccccc")
+        drag.pack(fill=tk.X, pady=(4, 0))
+        drag.bind("<Button-1>", lambda e: setattr(self, "_drag_y", e.y_root))
+        drag.bind("<B1-Motion>", self._drag_input_height)
+        ttk.Label(parent, text="输入框可拖拽上方灰条调整高度 · Enter 换行 · Ctrl+Enter 发送",
+                  foreground="gray", font=("", 8)).pack(anchor=tk.W, padx=5)
         input_frame = ttk.Frame(parent)
         input_frame.pack(fill=tk.X, pady=5)
-        
+
         self.input_text = tk.Text(
             input_frame,
-            height=3,
+            height=5,
             wrap=tk.WORD,
-            font=("微软雅黑", 10),
+            font=("微软雅黑", 11),
             relief="sunken",
-            borderwidth=1
+            borderwidth=1,
+            padx=8, pady=6,
         )
         self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
         
@@ -2417,8 +2427,37 @@ class ChatApp:
         )
         self.preset_btn.pack(side=tk.TOP, pady=2)        
         
-        self.input_text.bind("<Control-Return>", lambda e: self._on_send())
-        self.input_text.bind("<KeyRelease>", self._update_route_hint)
+        self.input_text.bind("<Control-Return>", self._send_shortcut)
+        self.input_text.bind("<Control-KP_Enter>", self._send_shortcut)
+        self.input_text.bind("<KeyRelease>", self._on_input_key_release)
+        self.input_text.focus_set()
+
+    def _send_shortcut(self, _event=None):
+        self._on_send()
+        return "break"  # 不插入换行
+
+    def _on_input_key_release(self, event=None):
+        self._update_route_hint(event)
+        # 自适应高度：5~10 行（手动拖拽后以手动为准，发送后恢复）
+        if getattr(self, "_input_manual_height", None):
+            return
+        try:
+            lines = int(self.input_text.index("end-1c").split(".")[0])
+            self.input_text.config(height=min(max(5, lines), 10))
+        except Exception:
+            pass
+
+    def _drag_input_height(self, event):
+        try:
+            dy = event.y_root - getattr(self, "_drag_y", event.y_root)
+            self._drag_y = event.y_root
+            cur = int(self.input_text.cget("height"))
+            new = min(max(3, cur + round(dy / 18)), 14)
+            if new != cur:
+                self.input_text.config(height=new)
+                self._input_manual_height = new
+        except Exception:
+            pass
     
     # ============================================================
     # 状态栏
@@ -2559,6 +2598,11 @@ class ChatApp:
             return
 
         self.input_text.delete("1.0", tk.END)
+        self._input_manual_height = None
+        try:
+            self.input_text.config(height=5)
+        except Exception:
+            pass
         route_key, route_label = self._detect_route(user_input)
         self.route_var.set(f"route → {route_label}")
         self.status_var.set(f"{route_label} 执行中…（可取消）")
@@ -3243,6 +3287,109 @@ class ChatApp:
     # ============================================================
     # 消息添加（文本）
     # ============================================================
+
+    _RESULT_EXTS = ("png", "jpg", "jpeg", "webp", "gif", "bmp",
+                    "pptx", "xlsx", "docx", "pdf", "mp4", "mov",
+                    "mp3", "wav", "md", "txt", "html", "htm", "json", "zip")
+    _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+
+    def _resolve_result_path(self, cand):
+        """把消息里的路径/文件名解析成真实存在的文件，找不到返回 None。"""
+        cand = cand.strip().strip('"\'<>[](){}，。；、')
+        if not cand:
+            return None
+        cand = cand.replace("\\\\", "\\")  # JSON 里的双反斜杠
+        bases = [Path.cwd(), Path(__file__).resolve().parent.parent,
+                 Path(r"E:\SD_OpenVINO\PromptForge"), Path(r"E:\SD_OpenVINO\ArtForge")]
+        # 含空格的文件名：从长到短试后缀
+        parts = cand.split(" ")
+        tries = [" ".join(parts[i:]) for i in range(len(parts))]
+        for t in tries:
+            t = t.strip()
+            if not t or "." not in t:
+                continue
+            pp = Path(t)
+            if pp.is_absolute() and pp.is_file():
+                return str(pp)
+            for b in bases:
+                for sub in ("", "output", "output/api", "output/images",
+                            "output/office", "assets"):
+                    q = b / sub / t
+                    if q.is_file():
+                        return str(q)
+            # 裸文件名：在 output 下递归找（限量，避免慢）
+            name = pp.name
+            for b in bases:
+                out = b / "output"
+                if out.is_dir():
+                    try:
+                        for hit in out.rglob(name):
+                            if hit.is_file():
+                                return str(hit)
+                    except Exception:
+                        pass
+        return None
+
+    def _find_result_files(self, content):
+        ext = "|".join(self._RESULT_EXTS)
+        pat = re.compile(
+            r"(?:[A-Za-z]:\\[^\r\n\"'<>|]+?\.(?:" + ext + r"))"
+            r"|(?:[^\s\r\n\"'<>|]+[\\/])*[^\r\n\"'<>|]+?\.(?:" + ext + r")",
+            re.I)
+        found, seen = [], set()
+        for m in pat.finditer(content or ""):
+            if len(found) >= 6:
+                break
+            path = self._resolve_result_path(m.group(0))
+            if path and path not in seen:
+                seen.add(path)
+                found.append(path)
+        return found
+
+    def _open_path(self, path):
+        try:
+            if os.name == "nt":
+                os.startfile(path)  # noqa: S606 默认程序打开
+            elif os.uname().sysname == "Darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as e:
+            self._append_message("system", f"⚠️ 打开失败: {e}")
+
+    def _insert_result_widgets(self, paths):
+        """聊天区内嵌：图片缩略图（点击放大）+ 打开/文件夹按钮。调用时 chat 须为 NORMAL。"""
+        for path in paths:
+            name = os.path.basename(path)
+            is_img = path.lower().endswith(self._IMAGE_EXTS)
+            if is_img:
+                try:
+                    img = Image.open(path)
+                    img.thumbnail((380, 380))
+                    photo = ImageTk.PhotoImage(img)
+                    self.image_refs.append(photo)
+                    lbl = tk.Label(self.chat_text, image=photo, cursor="hand2",
+                                   borderwidth=1, relief="solid")
+                    lbl.image = photo
+                    lbl.bind("<Button-1>", lambda e, p=path: self._show_image_preview(p))
+                    lbl.bind("<Button-3>", lambda e, p=path: self._open_file_location(p))
+                    self.chat_text.insert(tk.END, "\n")
+                    self.chat_text.window_create(tk.END, window=lbl, padx=5, pady=3)
+                    self.chat_text.insert(tk.END, "\n点击图片放大 · 右键打开所在文件夹\n")
+                except Exception:
+                    pass
+            row = tk.Frame(self.chat_text)
+            tk.Button(row, text=("🖼️ 查看大图: " if is_img else "📄 打开: ") + name,
+                      cursor="hand2",
+                      command=lambda p=path, i=is_img: (
+                          self._show_image_preview(p) if i else self._open_path(p))
+                      ).pack(side=tk.LEFT, padx=2)
+            tk.Button(row, text="📁 所在文件夹", cursor="hand2",
+                      command=lambda p=path: self._open_file_location(p)
+                      ).pack(side=tk.LEFT, padx=2)
+            self.chat_text.window_create(tk.END, window=row, padx=5, pady=2)
+            self.chat_text.insert(tk.END, "\n")
+
     def _append_message(self, role: str, content: str):
         """添加消息到聊天区（线程安全）。
 
@@ -3253,7 +3400,13 @@ class ChatApp:
             self.chat_text.config(state=tk.NORMAL)
             timestamps = {"user": "👤 你", "assistant": "🤖 助手", "system": "📌 系统"}
             prefix = timestamps.get(role, "📝")
-            self.chat_text.insert(tk.END, f"{prefix}: {content}\n\n")
+            self.chat_text.insert(tk.END, f"{prefix}: {content}\n")
+            if role != "user":
+                try:
+                    self._insert_result_widgets(self._find_result_files(content))
+                except Exception:
+                    pass
+            self.chat_text.insert(tk.END, "\n")
             self.chat_text.see(tk.END)
             self.chat_text.config(state=tk.DISABLED)
 
@@ -3269,41 +3422,23 @@ class ChatApp:
     # ---------- 新增：图片预览功能 ----------
     # ============================================================
     def _append_image(self, image_path: str, caption: str = ""):
-        """
-        在聊天框中插入图片缩略图，并绑定双击事件
-        """
-        if not os.path.exists(image_path):
-            self._append_message("system", f"⚠️ 图片文件不存在: {image_path}")
-            return
-        
-        try:
-            img = Image.open(image_path)
-            img.thumbnail((200, 200))   # 缩略图大小
-            photo = ImageTk.PhotoImage(img)
-            self.image_refs.append(photo)  # 保持引用
-        except Exception as e:
-            self._append_message("system", f"⚠️ 图片加载失败: {e}")
-            return
-        
-        self.chat_text.config(state=tk.NORMAL)
-        
-        if caption:
-            self.chat_text.insert(tk.END, f"📷 {caption}\n")
-        
-        # 插入图片
-        self.chat_text.image_create(tk.END, image=photo, padx=5, pady=5)
-        
-        # 插入隐藏标记（用于双击时定位图片路径）
-        marker = f"__IMG__{image_path}__"
-        self.chat_text.insert(tk.END, marker)
-        # 将标记隐藏（设置极小字体或与背景同色）
-        self.chat_text.tag_add("hidden", tk.END + "-" + f"{len(marker)}c", tk.END)
-        self.chat_text.tag_config("hidden", foreground="#f5f5f5", font=("", 1))
-        
-        self.chat_text.insert(tk.END, "\n\n")
-        self.chat_text.see(tk.END)
-        self.chat_text.config(state=tk.DISABLED)
-    
+        """聊天框内嵌缩略图，点击放大，附打开/文件夹按钮（线程安全）。"""
+        def _do():
+            if not os.path.exists(image_path):
+                self._append_message("system", f"⚠️ 图片文件不存在: {image_path}")
+                return
+            self.chat_text.config(state=tk.NORMAL)
+            if caption:
+                self.chat_text.insert(tk.END, f"📷 {caption}\n")
+            self._insert_result_widgets([image_path])
+            self.chat_text.insert(tk.END, "\n")
+            self.chat_text.see(tk.END)
+            self.chat_text.config(state=tk.DISABLED)
+        if threading.current_thread() is threading.main_thread():
+            _do()
+        else:
+            self.root.after(0, _do)
+
     def _on_image_double_click(self, event):
         """双击检测图片路径，打开大图预览窗口"""
         # 获取点击位置的索引
@@ -3326,26 +3461,30 @@ class ChatApp:
         """显示大图预览窗口"""
         preview = tk.Toplevel(self.root)
         preview.title(f"图片预览 - {os.path.basename(image_path)}")
-        preview.geometry("800x600")
-        preview.grab_set()
+        sw = max(800, self.root.winfo_screenwidth() - 120)
+        sh = max(600, self.root.winfo_screenheight() - 140)
+        preview.geometry(f"{min(sw, 1400)}x{min(sh, 1000)}")
         
         try:
             img = Image.open(image_path)
             # 适应窗口大小
-            img.thumbnail((750, 550))
+            img.thumbnail((min(sw, 1400) - 60, min(sh, 1000) - 110))
             photo = ImageTk.PhotoImage(img)
         except Exception as e:
             messagebox.showerror("错误", f"无法加载图片: {e}")
             preview.destroy()
             return
         
-        label = tk.Label(preview, image=photo)
+        label = tk.Label(preview, image=photo, cursor="hand2")
         label.image = photo
         label.pack(padx=20, pady=20, fill=tk.BOTH, expand=True)
+        label.bind("<Button-1>", lambda e: self._open_path(image_path))
         
         btn_frame = tk.Frame(preview)
         btn_frame.pack(pady=10)
         
+        tk.Button(btn_frame, text="🖼️ 用默认看图打开",
+                  command=lambda: self._open_path(image_path)).pack(side=tk.LEFT, padx=5)
         tk.Button(btn_frame, text="📁 打开文件位置",
                   command=lambda: self._open_file_location(image_path)).pack(side=tk.LEFT, padx=5)
         tk.Button(btn_frame, text="关闭", command=preview.destroy).pack(side=tk.LEFT, padx=5)
