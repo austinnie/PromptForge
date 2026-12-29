@@ -62,14 +62,92 @@ class _DailyLogHandler(logging.Handler):
 
 class ChatApp:
     """智能生图主应用"""
+
+    # ---- 现代清爽主题（统一配色）----
+    THEME = {
+        "bg": "#f1f5f9",        # 窗口浅灰蓝背景
+        "card": "#ffffff",      # 白色卡片
+        "header": "#1e293b",    # 深蓝紫标题栏
+        "header2": "#14b8a6",   # 紫色强调
+        "accent": "#0284c7",    # 主按钮/链接
+        "accent_hover": "#0369a1",
+        "text": "#0f172a",
+        "muted": "#64748b",
+        "border": "#e2e8f0",
+        "user_bg": "#e0f2fe",   # 你：浅靛蓝气泡
+        "assist_bg": "#f8fafc", # 助手：浅灰气泡
+        "system_bg": "#eef2f7", # 系统：浅黄提示
+        "chip_bg": "#f0f9ff",
+    }
+    FONT = "Microsoft YaHei UI"
+
+    def _apply_theme(self):
+        t = self.THEME
+        self.root.configure(bg=t["bg"])
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")  # clam 才允许自定义按钮/卡片颜色
+        except Exception:
+            pass
+        f, fb = (self.FONT, 10), (self.FONT, 10, "bold")
+        style.configure(".", font=f, background=t["bg"], foreground=t["text"])
+        style.configure("TFrame", background=t["bg"])
+        style.configure("Card.TFrame", background=t["card"], relief="flat")
+        style.configure("Header.TFrame", background=t["header"])
+        style.configure("TLabel", background=t["bg"], foreground=t["text"], font=f)
+        style.configure("Card.TLabel", background=t["card"], foreground=t["text"], font=f)
+        style.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"], font=(self.FONT, 9))
+        style.configure("Route.TLabel", background=t["bg"], foreground=t["accent"], font=fb)
+        style.configure("TButton", background=t["card"], foreground=t["text"], font=f,
+                        padding=(10, 5), relief="flat", borderwidth=1,
+                        bordercolor=t["border"], focusthickness=0)
+        style.map("TButton",
+                  background=[("active", t["chip_bg"]), ("disabled", "#e2e8f0")],
+                  foreground=[("disabled", "#9ca3af")])
+        style.configure("Accent.TButton", background=t["accent"], foreground="#ffffff",
+                        font=fb, padding=(14, 7), relief="flat", borderwidth=0)
+        style.map("Accent.TButton",
+                  background=[("active", t["accent_hover"]), ("disabled", "#7dd3fc")],
+                  foreground=[("disabled", "#f0f9ff")])
+        style.configure("Chip.TButton", background=t["chip_bg"], foreground=t["accent"],
+                        font=(self.FONT, 9), padding=(9, 3), relief="flat", borderwidth=0)
+        style.map("Chip.TButton", background=[("active", "#dbeafe")])
+        for w in ("TCombobox", "TSpinbox"):
+            style.configure(w, fieldbackground="#ffffff", background="#ffffff",
+                            foreground=t["text"], arrowcolor=t["accent"],
+                            bordercolor=t["border"], lightcolor=t["border"],
+                            darkcolor=t["border"], relief="flat", borderwidth=1, padding=3)
+            style.map(w, fieldbackground=[("readonly", "#ffffff"), ("disabled", "#f1f5f9")],
+                      background=[("readonly", "#ffffff"), ("active", "#f0f9ff")],
+                      foreground=[("disabled", "#94a3b8")])
+        self.root.option_add("*TCombobox*Listbox.background", "#ffffff")
+        self.root.option_add("*TCombobox*Listbox.foreground", t["text"])
+        self.root.option_add("*TCombobox*Listbox.selectBackground", "#e0f2fe")
+        self.root.option_add("*TCombobox*Listbox.selectForeground", t["text"])
+        style.configure("TCheckbutton", background=t["bg"], foreground=t["text"], font=f)
+        style.configure("Card.TCheckbutton", background=t["card"], foreground=t["text"], font=f)
+        style.map("Card.TCheckbutton", background=[("active", t["card"])])
+        style.map("TCheckbutton", background=[("active", t["bg"])])
+        style.configure("TSeparator", background=t["border"])
+        style.configure("Horizontal.TProgressbar", background=t["accent"],
+                        troughcolor="#e2e8f0", borderwidth=0, thickness=8)
+        style.configure("Vertical.TScrollbar", background="#cbd5e1",
+                        troughcolor=t["bg"], borderwidth=0, arrowcolor=t["muted"])
+        # 菜单配色
+        self.root.option_add("*Menu.background", t["card"])
+        self.root.option_add("*Menu.foreground", t["text"])
+        self.root.option_add("*Menu.activeBackground", t["accent"])
+        self.root.option_add("*Menu.activeForeground", "#ffffff")
+        self.root.option_add("*Menu.font", f)
     
     def __init__(self):
         self.root = tk.Tk()
         self.publish_wechat_var = tk.BooleanVar(value=True)
         self.count_var = tk.IntVar(value=6) 
         self.root.title("💬 智能生图")
-        self.root.geometry("1150x820")
-        self.root.minsize(900, 650)
+        self.root.geometry("1220x860")
+        self.root.minsize(940, 680)
+        self._apply_theme()
         
         self.settings = settings
         self.intent_analyzer = IntentAnalyzer()
@@ -117,13 +195,27 @@ class ChatApp:
     
     def _setup_ui(self):
         """设置UI"""
-        main_frame = ttk.Frame(self.root)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        self._build_toolbar(main_frame)
-        self._build_chat_area(main_frame)
-        self._build_input_area(main_frame)
+        # 深蓝紫标题栏
+        header = tk.Frame(self.root, bg=self.THEME["header"])
+        header.pack(fill=tk.X)
+        tk.Label(header, text="💬 PromptForge · 智能生图", bg=self.THEME["header"],
+                 fg="#ffffff", font=(self.FONT, 15, "bold")).pack(
+                     side=tk.LEFT, padx=16, pady=(10, 2))
+        tk.Label(header, text="一个输入框，自动路由到生图 / 资源 / Office / 视频 / 技能",
+                 bg=self.THEME["header"], fg="#bae6fd",
+                 font=(self.FONT, 9)).pack(side=tk.LEFT, padx=4, pady=(14, 2))
+        tk.Frame(self.root, bg=self.THEME["header2"], height=3).pack(fill=tk.X)
+
+        # 状态栏先固定底部，避免被 main_frame 的 expand 挤没
         self._build_status_bar()
+        main_frame = ttk.Frame(self.root)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=8)
+
+        self._build_toolbar(main_frame)
+        # 输入区先以 side=BOTTOM 占位（至少 5 行），聊天区再 expand 填充剩余，
+        # 否则聊天 Text 默认高度会把最后打包的输入框挤成一条缝
+        self._build_input_area(main_frame)
+        self._build_chat_area(main_frame)
     
     # ============================================================
     # 工具栏
@@ -133,8 +225,8 @@ class ChatApp:
         # ============================================================
         # 第一行：模型 + 图片 + 模式
         # ============================================================
-        toolbar_row1 = ttk.Frame(parent)
-        toolbar_row1.pack(fill=tk.X, pady=2)
+        toolbar_row1 = ttk.Frame(parent, style="Card.TFrame", padding=(8, 5))
+        toolbar_row1.pack(fill=tk.X, pady=(0, 6))
         
         # --- 模型组 ---
         self.model_status = ttk.Label(toolbar_row1, text="🔴 未加载", foreground="red")
@@ -218,16 +310,16 @@ class ChatApp:
         self.mode_hint = ttk.Label(
             toolbar_row1,
             text="🖥️ 本地模式",
-            foreground="blue",
-            font=("", 8)
+            foreground="#14b8a6",
+            font=(self.FONT, 9, "bold")
         )
         self.mode_hint.pack(side=tk.LEFT, padx=10)
         
         # ============================================================
         # 第二行：工具按钮
         # ============================================================
-        toolbar_row2 = ttk.Frame(parent)
-        toolbar_row2.pack(fill=tk.X, pady=2)
+        toolbar_row2 = ttk.Frame(parent, style="Card.TFrame", padding=(8, 5))
+        toolbar_row2.pack(fill=tk.X, pady=(0, 6))
         
         # --- 左侧：LLM状态 ---
         self.llm_status = ttk.Label(toolbar_row2, text="●", foreground="gray")
@@ -297,7 +389,7 @@ class ChatApp:
         
         # --- 右侧：状态信息 ---
         ttk.Separator(toolbar_row2, orient=tk.VERTICAL).pack(side=tk.RIGHT, fill=tk.Y, padx=8)
-        self.status_label = ttk.Label(toolbar_row2, text="就绪", foreground="gray")
+        self.status_label = ttk.Label(toolbar_row2, text="就绪", foreground="#64748b")
         self.status_label.pack(side=tk.RIGHT, padx=5)
         
         self._update_mode_ui()
@@ -305,8 +397,8 @@ class ChatApp:
         # ============================================================
         # 第三行：预设控制
         # ============================================================
-        toolbar_row3 = ttk.Frame(parent)
-        toolbar_row3.pack(fill=tk.X, pady=2)
+        toolbar_row3 = ttk.Frame(parent, style="Card.TFrame", padding=(8, 5))
+        toolbar_row3.pack(fill=tk.X, pady=(0, 6))
 
         ttk.Label(toolbar_row3, text="🎨 预设:").pack(side=tk.LEFT, padx=2)
 
@@ -337,13 +429,20 @@ class ChatApp:
 
         # ✅ 放在最后，靠右
         ttk.Checkbutton(
-            toolbar_row3,
+            toolbar_row3, style="Card.TCheckbutton",
             text="📤 自动推公众号草稿箱",
             variable=self.publish_wechat_var,
         ).pack(side=tk.RIGHT, padx=8)
 
         # 加载预设列表（同步，很快）
-        self._load_presets()        
+        self._load_presets()
+        # 卡片内标签统一白底（保留红/绿等语义色）
+        for row in (toolbar_row1, toolbar_row2, toolbar_row3):
+            for w in row.winfo_children():
+                if isinstance(w, ttk.Label):
+                    w.configure(style="Card.TLabel")
+                elif isinstance(w, ttk.Checkbutton):
+                    pass
 
 
     def _refresh_local_models(self):
@@ -2297,18 +2396,42 @@ class ChatApp:
     # 聊天区域
     # ============================================================
     def _build_chat_area(self, parent):
-        container = ttk.Frame(parent)
-        container.pack(fill=tk.BOTH, expand=True, pady=5)
-        
+        container = ttk.Frame(parent, style="Card.TFrame", padding=6)
+        container.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+
         self.chat_text = tk.Text(
             container,
+            height=8,  # 请求高度小，靠 expand 填充剩余空间，不挤压输入区
             wrap=tk.WORD,
-            font=("微软雅黑", 10),
-            bg="#f5f5f5",
+            font=(self.FONT, 10),
+            bg=self.THEME["card"],
+            fg=self.THEME["text"],
+            insertbackground=self.THEME["accent"],
+            selectbackground="#bae6fd",
             relief="flat",
-            padx=10,
-            pady=10
+            borderwidth=0,
+            padx=12,
+            pady=10,
+            spacing1=3, spacing2=2, spacing3=6,
         )
+        # 气泡感：角色标题加粗着色，正文不同底色
+        _t = self.THEME
+        self.chat_text.tag_configure("user_head", foreground=_t["accent"],
+                                     font=(self.FONT, 10, "bold"),
+                                     background=_t["user_bg"], spacing1=8)
+        self.chat_text.tag_configure("user", background=_t["user_bg"],
+                                     lmargin1=10, lmargin2=10, rmargin=60)
+        self.chat_text.tag_configure("assistant_head", foreground="#334155",
+                                     font=(self.FONT, 10, "bold"),
+                                     background=_t["assist_bg"], spacing1=8)
+        self.chat_text.tag_configure("assistant", background=_t["assist_bg"],
+                                     lmargin1=10, lmargin2=10, rmargin=40)
+        self.chat_text.tag_configure("system_head", foreground="#475569",
+                                     font=(self.FONT, 9, "bold"),
+                                     background=_t["system_bg"], spacing1=6)
+        self.chat_text.tag_configure("system", background=_t["system_bg"],
+                                     foreground="#64748b", font=(self.FONT, 9),
+                                     lmargin1=10, lmargin2=10, rmargin=80)
         scrollbar = ttk.Scrollbar(container, orient=tk.VERTICAL, command=self.chat_text.yview)
         self.chat_text.configure(yscrollcommand=scrollbar.set)
         
@@ -2336,11 +2459,34 @@ class ChatApp:
         ("i2i", "🖼️ 图生图", r"改图|换背景|修图|把这张|这张图|参考图"),
         ("t2i", "🎨 文生图", r"生成.*(图|画|照片|壁纸)|画一|画个|生图|图片|插画|海报"),
     ]
+    _AFFIRMATIVE = {"对","对的","好","好的","是","是的","嗯","嗯嗯","可以","行","生成","开始生成","就这样","ok","yes","y","はい","お願い"}
+    def _is_affirmative(self, text):
+        t=(text or "").strip().strip("。！!~～ ").lower()
+        return t in self._AFFIRMATIVE
+    def _looks_like_image_prompt(self, text):
+        import re
+        t=(text or "").strip()
+        if not t or self._is_affirmative(t):
+            return False
+        if re.search(r"[?？]|吗$|什么|怎么|为什么|如何|多少|哪里|谁", t):
+            return False
+        # 无「生成/图」字样的画面描述：主体+服装/动作/场景
+        visual=r"美女|美少女|少女|女孩|女性|女人|帅哥|男人|男孩|风景|海边|日落|日出|瑜伽|紧身|泳衣|旗袍|汉服|和服|裙子|衣服|穿着|做瑜伽|跑步|跳舞|弹琴|咖啡馆|街道|山顶|湖边|樱花|雪景|夜景|城市|森林|草原|沙滩|温泉"
+        return bool(re.search(visual, t))
     def _detect_route(self, text):
         import re
         t = (text or "").strip()
         if not t:
             return ("chat", "💬 对话（输入后自动识别）")
+        if self._is_affirmative(t) and getattr(self, "_pending_prompt", None):
+            return ("t2i", "🎨 文生图")
+        if self._looks_like_image_prompt(t):
+            # 资源/office/video/skill 等明确意图仍优先，下面 ROUTES 先判
+            for key, label, pat in self.ROUTES:
+                if key != "t2i" and re.search(pat, t, re.I):
+                    break
+            else:
+                return ("t2i", "🎨 文生图")
         # office 优先于 resource（找X做成PPT）
         for key, label, pat in sorted(self.ROUTES, key=lambda r: 0 if r[0]=="office" else 1):
             if re.search(pat, t, re.I):
@@ -2366,10 +2512,14 @@ class ChatApp:
         self.input_text.focus_set()
 
     def _build_input_area(self, parent):
+        # 整个输入区固定在底部，优先分配高度
+        bottom = ttk.Frame(parent)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
+        parent = bottom
         chip_frame = ttk.Frame(parent)
         chip_frame.pack(fill=tk.X, pady=(2, 0))
         self.route_var = tk.StringVar(value="route → 💬 对话（输入后自动识别）")
-        ttk.Label(chip_frame, textvariable=self.route_var, foreground="blue").pack(side=tk.LEFT, padx=5)
+        ttk.Label(chip_frame, textvariable=self.route_var, style="Route.TLabel").pack(side=tk.LEFT, padx=5)
         for label, text in [
             ("🎨 生图", "生成一张美丽的日落风景"),
             ("📚 找资源", "找宮島的照片"),
@@ -2378,39 +2528,45 @@ class ChatApp:
             ("🎵 音乐", "生成音乐：海边日落"),
             ("🔄 索引", "更新索引"),
         ]:
-            ttk.Button(chip_frame, text=label,
+            ttk.Button(chip_frame, text=label, style="Chip.TButton",
                        command=lambda t=text: self._fill_chip(t)).pack(side=tk.LEFT, padx=2)
         # 拖拽条：上下拖动调整输入框高度
         self._input_manual_height = None
-        drag = tk.Frame(parent, height=6, cursor="sb_v_double_arrow", bg="#cccccc")
+        drag = tk.Frame(parent, height=6, cursor="sb_v_double_arrow", bg="#bae6fd")
         drag.pack(fill=tk.X, pady=(4, 0))
         drag.bind("<Button-1>", lambda e: setattr(self, "_drag_y", e.y_root))
         drag.bind("<B1-Motion>", self._drag_input_height)
-        ttk.Label(parent, text="输入框可拖拽上方灰条调整高度 · Enter 换行 · Ctrl+Enter 发送",
-                  foreground="gray", font=("", 8)).pack(anchor=tk.W, padx=5)
-        input_frame = ttk.Frame(parent)
-        input_frame.pack(fill=tk.X, pady=5)
+        ttk.Label(parent, text="输入框可拖拽上方色条调整高度 · Enter 换行 · Ctrl+Enter 发送",
+                  style="Muted.TLabel").pack(anchor=tk.W, padx=5)
+        input_frame = ttk.Frame(parent, style="Card.TFrame", padding=8)
+        input_frame.pack(fill=tk.X, pady=(2, 4))
 
         self.input_text = tk.Text(
             input_frame,
             height=5,
             wrap=tk.WORD,
-            font=("微软雅黑", 11),
-            relief="sunken",
+            font=(self.FONT, 11),
+            bg="#ffffff", fg=self.THEME["text"],
+            insertbackground=self.THEME["accent"],
+            selectbackground="#bae6fd",
+            relief="solid",
             borderwidth=1,
-            padx=8, pady=6,
+            highlightthickness=2,
+            highlightbackground=self.THEME["border"],
+            highlightcolor=self.THEME["accent"],
+            padx=10, pady=8,
         )
         self.input_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
         
-        btn_frame = ttk.Frame(input_frame)
+        btn_frame = ttk.Frame(input_frame, style="Card.TFrame")
         btn_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=5)
         
         self.send_btn = ttk.Button(
-            btn_frame,
+            btn_frame, style="Accent.TButton",
             text="🚀 发送",
             command=self._on_send
         )
-        self.send_btn.pack(side=tk.TOP, pady=2)
+        self.send_btn.pack(side=tk.TOP, pady=3, fill=tk.X)
         
         self.cancel_btn = ttk.Button(
             btn_frame,
@@ -2418,14 +2574,14 @@ class ChatApp:
             command=self._cancel_generation,
             state=tk.DISABLED
         )
-        self.cancel_btn.pack(side=tk.TOP, pady=2)
+        self.cancel_btn.pack(side=tk.TOP, pady=3, fill=tk.X)
         
         self.preset_btn = ttk.Button(
             btn_frame,
             text="🎨 用预设",
             command=self._on_send_with_preset
         )
-        self.preset_btn.pack(side=tk.TOP, pady=2)        
+        self.preset_btn.pack(side=tk.TOP, pady=3, fill=tk.X)        
         
         self.input_text.bind("<Control-Return>", self._send_shortcut)
         self.input_text.bind("<Control-KP_Enter>", self._send_shortcut)
@@ -2452,7 +2608,7 @@ class ChatApp:
             dy = event.y_root - getattr(self, "_drag_y", event.y_root)
             self._drag_y = event.y_root
             cur = int(self.input_text.cget("height"))
-            new = min(max(3, cur + round(dy / 18)), 14)
+            new = min(max(5, cur + round(dy / 18)), 14)
             if new != cur:
                 self.input_text.config(height=new)
                 self._input_manual_height = new
@@ -2463,11 +2619,12 @@ class ChatApp:
     # 状态栏
     # ============================================================
     def _build_status_bar(self):
-        status_frame = ttk.Frame(self.root)
-        status_frame.pack(fill=tk.X, padx=10, pady=5)
-        
+        status_frame = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
+        status_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=12, pady=(0, 8))
+
         self.status_var = tk.StringVar(value="就绪")
-        ttk.Label(status_frame, textvariable=self.status_var, foreground="blue").pack(side=tk.LEFT)
+        ttk.Label(status_frame, textvariable=self.status_var, style="Card.TLabel",
+                  foreground=self.THEME["accent"]).pack(side=tk.LEFT)
         
         self.progress_bar = ttk.Progressbar(status_frame, length=200, mode='determinate')
         self.progress_bar.pack(side=tk.RIGHT, padx=5)
@@ -2603,6 +2760,17 @@ class ChatApp:
             self.input_text.config(height=5)
         except Exception:
             pass
+        display_input = user_input
+        # 多轮确认：肯定回复 + pending → 直接用 pending 生成，不再反问
+        if self._is_affirmative(user_input) and getattr(self, "_pending_prompt", None):
+            user_input = f"生成一张图片：{self._pending_prompt}"
+            self._pending_prompt = None
+        elif user_input:
+            self._last_user_prompt = user_input
+            if self._looks_like_image_prompt(user_input) and "生成" not in user_input:
+                # 画面描述明确 → 直接生图，不走对话反问
+                self._pending_prompt = user_input
+                user_input = f"生成一张图片：{user_input}"
         route_key, route_label = self._detect_route(user_input)
         self.route_var.set(f"route → {route_label}")
         self.status_var.set(f"{route_label} 执行中…（可取消）")
@@ -2614,7 +2782,7 @@ class ChatApp:
 
         # 资源/office 走 task_hub，其余走原 orchestrator/预设
         if route_key in ("resource", "office") and user_input:
-            self._append_message("user", user_input)
+            self._append_message("user", display_input)
             self._is_processing = True
             self.send_btn.config(state=tk.DISABLED)
             self.cancel_btn.config(state=tk.NORMAL)
@@ -2626,7 +2794,7 @@ class ChatApp:
         use_preset = self._should_use_preset(user_input, preset)
 
         if use_preset:
-            display_text = user_input if user_input else f"（用预设：{preset}）"
+            display_text = display_input if display_input else f"（用预设：{preset}）"
             self._append_message("user", display_text)
             self._is_processing = True
             self.send_btn.config(state=tk.DISABLED)
@@ -2637,7 +2805,7 @@ class ChatApp:
                 daemon=True,
             ).start()
         else:
-            self._append_message("user", user_input)
+            self._append_message("user", display_input)
             self._is_processing = True
             self.send_btn.config(state=tk.DISABLED)
             self.cancel_btn.config(state=tk.NORMAL)
@@ -2713,7 +2881,13 @@ class ChatApp:
         """把 orchestrator 事件桥接到 GUI（全部走 root.after）。"""
 
         def _on_message(e):
-            self._append_message(e.get("role", "assistant"), e.get("content", ""))
+            content = e.get("content", "")
+            # 助手反问确认生图时记住上一条需求，用户回「对」即可直接生成
+            if e.get("role", "assistant") == "assistant" and ("?" in content or "？" in content or "吗" in content) and any(k in content for k in ("生成", "图片", "画")):
+                last = getattr(self, "_last_user_prompt", None)
+                if last and not self._is_affirmative(last):
+                    self._pending_prompt = last
+            self._append_message(e.get("role", "assistant"), content)
 
         def _on_status(e):
             text = e.get("text", "")
@@ -3369,7 +3543,9 @@ class ChatApp:
                     photo = ImageTk.PhotoImage(img)
                     self.image_refs.append(photo)
                     lbl = tk.Label(self.chat_text, image=photo, cursor="hand2",
-                                   borderwidth=1, relief="solid")
+                                   borderwidth=2, relief="solid",
+                                   bg="#ffffff", highlightbackground="#bae6fd",
+                                   highlightthickness=1)
                     lbl.image = photo
                     lbl.bind("<Button-1>", lambda e, p=path: self._show_image_preview(p))
                     lbl.bind("<Button-3>", lambda e, p=path: self._open_file_location(p))
@@ -3378,13 +3554,17 @@ class ChatApp:
                     self.chat_text.insert(tk.END, "\n点击图片放大 · 右键打开所在文件夹\n")
                 except Exception:
                     pass
-            row = tk.Frame(self.chat_text)
+            row = tk.Frame(self.chat_text, bg="#ffffff")
             tk.Button(row, text=("🖼️ 查看大图: " if is_img else "📄 打开: ") + name,
-                      cursor="hand2",
+                      cursor="hand2", relief="flat", bg="#f0f9ff", fg="#0369a1",
+                      activebackground="#dbeafe", font=(self.FONT, 9),
+                      padx=8, pady=3,
                       command=lambda p=path, i=is_img: (
                           self._show_image_preview(p) if i else self._open_path(p))
                       ).pack(side=tk.LEFT, padx=2)
-            tk.Button(row, text="📁 所在文件夹", cursor="hand2",
+            tk.Button(row, text="📁 所在文件夹", cursor="hand2", relief="flat",
+                      bg="#f8fafc", fg="#334155", activebackground="#e2e8f0",
+                      font=(self.FONT, 9), padx=8, pady=3,
                       command=lambda p=path: self._open_file_location(p)
                       ).pack(side=tk.LEFT, padx=2)
             self.chat_text.window_create(tk.END, window=row, padx=5, pady=2)
@@ -3400,7 +3580,9 @@ class ChatApp:
             self.chat_text.config(state=tk.NORMAL)
             timestamps = {"user": "👤 你", "assistant": "🤖 助手", "system": "📌 系统"}
             prefix = timestamps.get(role, "📝")
-            self.chat_text.insert(tk.END, f"{prefix}: {content}\n")
+            tag = role if role in timestamps else "assistant"
+            self.chat_text.insert(tk.END, f"{prefix}  ", f"{tag}_head")
+            self.chat_text.insert(tk.END, f"{content}\n", tag)
             if role != "user":
                 try:
                     self._insert_result_widgets(self._find_result_files(content))
@@ -3429,7 +3611,7 @@ class ChatApp:
                 return
             self.chat_text.config(state=tk.NORMAL)
             if caption:
-                self.chat_text.insert(tk.END, f"📷 {caption}\n")
+                self.chat_text.insert(tk.END, f"📷 {caption}\n", "assistant")
             self._insert_result_widgets([image_path])
             self.chat_text.insert(tk.END, "\n")
             self.chat_text.see(tk.END)
